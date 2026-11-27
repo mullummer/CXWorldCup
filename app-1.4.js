@@ -45,6 +45,8 @@ function init() {
         races[r].records = {};      // best duration per chrono, to detect new segment records
         races[r].announced = {};    // dossards already announced as DNF
         races[r].initialized = false;
+        races[r].lapsSeen = {};      // bib_lap keys of lap times already handled
+        races[r].lapList = [];       // all lap times so far, to rank new laps
         races[r].urlStartlist = "https://prod.chronorace.be/api/results/xco/" + evt + "/registration/" + r;
         races[r].urlOverview = "https://prod.chronorace.be/api/results/xco/" + evt + "/overview/" + r;
         races[r].status = '';
@@ -148,6 +150,7 @@ function processData(r, data) {
     var maxLap = 0;
     var expand = false;
     var updatedChronos = new Set();
+    var newLaps = []; // laps completed since the last update
 
     // update status NotStarted, ?, Finished
     if (race.status !== data.Status) {
@@ -252,6 +255,12 @@ function processData(r, data) {
                             if (lapTime < races[r].fastestLap || races[r].fastestLap == 0) {
                                 races[r].fastestLap = lapTime;
                             }
+                            // remember laps we haven't seen before, for the ticker
+                            var lapKey = dossard + '_' + lapCounter;
+                            if (!race.lapsSeen[lapKey]) {
+                                race.lapsSeen[lapKey] = true;
+                                newLaps.push({ duration: lapTime, bib: dossard, lap: lapCounter });
+                            }
                             lapCounter++;
                         }
                     }
@@ -265,6 +274,9 @@ function processData(r, data) {
         }
 
     }
+
+    // ticker: new lap times that rank in the top 3 of all laps in this race
+    announceLaps(r, newLaps);
 
     // show extra laps or chronos?
     if (expand) {
@@ -479,6 +491,7 @@ function framework() {
     style.innerHTML += '#ticker .msg { padding: 2px 6px; margin-bottom: 1px; background: #f5f5f5; border-left: 4px solid #999; }\r\n';
     style.innerHTML += '#ticker .msg-record { border-left-color: #B700FF; }\r\n';
     style.innerHTML += '#ticker .msg-dnf { border-left-color: #f00; }\r\n';
+    style.innerHTML += '#ticker .msg-lap { border-left-color: #257de0; }\r\n';
     style.innerHTML += '#ticker .msg-empty { color: #888; border-left-color: #ddd; }\r\n';
     style.innerHTML += '#ticker .msg-time { font-family: monospace; color: #555; margin-right: 8px; }\r\n';
     style.innerHTML += '#ticker .msg-race { font-weight: bold; margin-right: 8px; }\r\n';
@@ -499,6 +512,10 @@ function framework() {
     style.innerHTML += '.segment-tabs a.segtab.selected { background: #333; color: #fff; font-weight: bold; }\r\n';
     style.innerHTML += '.segment-tabs .hint { color: #888; font-size: 12px; }\r\n';
     style.innerHTML += '.segment-detail { margin: 6px 0; font-size: 13px; }\r\n';
+
+    // download links
+    style.innerHTML += '.downloads { font-size: 12px; color: #666; margin: -6px 0 8px 0; }\r\n';
+    style.innerHTML += '.downloads a { color: #257de0; cursor: pointer; text-decoration: underline; }\r\n';
 
     document.head.appendChild(style);
 
@@ -534,6 +551,11 @@ function framework() {
         var r = $(this).attr('race');
         $('#segdetail_' + r).html(''); // the rider line belongs to a clicked cell
         selectSegment(r, parseInt($(this).attr('chrono')));
+    });
+
+    // download links above each table
+    $('#content').on('click', '.downloads a', function () {
+        downloadRaceHtml($(this).attr('race'), { decimal: $(this).attr('decimal') });
     });
 
     // click a rider's name: gap-to-leader graph
@@ -661,6 +683,31 @@ function renderTicker() {
     $('#ticker').html(html);
 }
 
+// A new lap is announced when it's the fastest, 2nd or 3rd fastest lap of the race so far
+// (every lap counts, so one rider can hold more than one spot).
+// The first 3 laps of the race only fill the top 3 and are not announced,
+// the same way the first time through a segment only sets the starting record.
+function announceLaps(r, newLaps) {
+    var race = races[r];
+    var labels = ['Fastest lap', '2nd fastest lap', '3rd fastest lap'];
+    newLaps.sort(function (a, b) { return a.duration - b.duration; });
+    newLaps.forEach(function (nl) {
+        var faster = race.lapList.filter(function (x) { return x.duration < nl.duration; });
+        var established = race.lapList.length >= 3;
+        race.lapList.push(nl);
+        var rank = faster.length + 1;
+        if (!race.initialized || !established || rank > 3) { return; }
+
+        var text = '<strong>' + labels[rank - 1] + '</strong> ' + riderName(r, nl.bib) +
+                   ' (lap ' + nl.lap + ') ' + formatDuration(nl.duration, true);
+        if (rank > 1) {
+            var best = Math.min.apply(null, faster.map(function (x) { return x.duration; }));
+            text += ' (+' + ((nl.duration - best) / 1000).toFixed(1) + 's)';
+        }
+        addTickerMessage(r, 'lap', text);
+    });
+}
+
 function riderName(r, dossard) {
     var name = $('#' + rowId(r, dossard) + ' .rider').text();
     return name || ('#' + dossard);
@@ -681,6 +728,9 @@ function buildTable(id) {
     // id = ME, WE, MJ, .....
     var race = races[id];
     var html = '<h3>'+race.name+'</h3>';
+    html += '<div class="downloads">Download for spreadsheet: ' +
+            '<a race="' + id + '" decimal=".">decimal point (40.1)</a> · ' +
+            '<a race="' + id + '" decimal=",">decimal comma (40,1)</a></div>';
     var tableId = 'table_' + id;
     html += '<div class="tablecontainer">'
     html += '<table class="matrix" id="'+tableId+'" race="'+id+'">';
@@ -1028,6 +1078,114 @@ function showGapGraph(r, who, quiet) {
     if (gapGraphState && gapGraphState.hoverK !== null && gapGraphState.hoverK < points.length) {
         panel.find('.gg_hit[data-k="' + gapGraphState.hoverK + '"]').trigger('mouseenter');
     }
+}
+
+
+/***************************************
+ *
+ * Download a race as HTML tables, for copy-pasting into a spreadsheet
+ *
+ ***************************************/
+
+function downloadRaceHtml(r, options) {
+    options = Object.assign({ decimal: '.' }, options || {});
+    var race = races[r];
+    var table = $('#table_' + r);
+    if (!race || !table.length) {
+        console.log('No table for race ' + r + '. Races: ' + Object.keys(races).join(', '));
+        return;
+    }
+
+    // columns: the intermediates that have had data, in course order, then the finish
+    var chronos = [];
+    for (var c = 1; c <= race.lastChrono; c++) {
+        if (race.chronos[c]) { chronos.push(c); }
+    }
+    chronos.push(0);
+
+    function esc(s) {
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function seconds(ms) {
+        ms = parseInt(ms);
+        return isNaN(ms) ? '' : (ms / 1000).toFixed(1).replace('.', options.decimal);
+    }
+    // always h:mm:ss.t, so spreadsheets don't read 6:28 as 6 hours 28 minutes
+    function clock(ms) {
+        ms = parseInt(ms);
+        if (isNaN(ms)) { return ''; }
+        var h = Math.floor(ms / 3600000);
+        var m = Math.floor((ms % 3600000) / 60000);
+        var s = Math.floor((ms % 60000) / 1000);
+        var t = Math.floor((ms % 1000) / 100);
+        return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + options.decimal + t;
+    }
+    // the gap column shows m:ss (or h:mm:ss); add the hours when missing
+    function gapWithHours(text) {
+        text = text.trim();
+        return (text.split(':').length === 2) ? '0:' + text.padStart(5, '0') : text;
+    }
+
+    // one table; valueFn(cell) gives the value per passing, lapFn(lapCell) the value per lap (optional)
+    function buildExportTable(title, valueFn, lapFn) {
+        var h = '<h2>' + esc(title) + '</h2><table><tr><th>Pos</th><th>Bib</th><th>Rider</th><th>Status</th><th>Gap</th>';
+        for (var l = 1; l <= race.lastLap; l++) {
+            chronos.forEach(function (c) {
+                h += '<th>L' + l + ' ' + (c === 0 ? 'F' : 'I' + c) + '</th>';
+            });
+            if (lapFn) { h += '<th>Lap ' + l + '</th>'; }
+        }
+        h += '</tr>';
+
+        table.find('tbody tr').each(function () {
+            var row = $(this);
+            h += '<tr>' +
+                '<td>' + esc(row.find('.pos').text()) + '</td>' +
+                '<td>' + esc(this.id.split('_').pop()) + '</td>' +
+                '<td>' + esc(row.find('.rider').text()) + '</td>' +
+                '<td>' + esc(row.find('.rider').attr('title') || '') + '</td>' +
+                '<td>' + esc(gapWithHours(row.find('.gap').text())) + '</td>';
+            for (var l = 1; l <= race.lastLap; l++) {
+                chronos.forEach(function (c) {
+                    h += '<td>' + esc(valueFn(row.find('.c.l' + l + '.c' + c))) + '</td>';
+                });
+                if (lapFn) { h += '<td>' + esc(lapFn(row.find('.lap.l' + l))) + '</td>'; }
+            }
+            h += '</tr>';
+        });
+        return h + '</table>';
+    }
+
+    var body = '';
+    body += buildExportTable('Positions', function (cell) {
+        return cell.attr('pos') || '';
+    });
+    body += buildExportTable('Segment times (seconds)', function (cell) {
+        return seconds(cell.attr('duration'));
+    }, function (lapCell) {
+        return seconds(lapCell.attr('duration'));
+    });
+    body += buildExportTable('Race time at each passing', function (cell) {
+        return clock(cell.attr('time'));
+    });
+
+    var title = race.name + ' (' + evt + ')';
+    var html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title>' +
+        '<style>body{font-family:sans-serif;font-size:12px}table{border-collapse:collapse;margin-bottom:24px}' +
+        'td,th{border:1px solid #ccc;padding:2px 5px;text-align:right;white-space:nowrap}' +
+        'td:nth-child(3),th:nth-child(3){text-align:left}</style></head><body>' +
+        '<h1>' + esc(title) + '</h1><p>Exported ' + new Date().toLocaleString() + '</p>' +
+        body + '</body></html>';
+
+    var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = evt + '_' + r + '.html';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    log('Downloaded ' + a.download);
 }
 
 
