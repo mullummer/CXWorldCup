@@ -27,3 +27,10 @@ Step 5:
 Wait. 
 The script will check for startlists. Startlists are available shortly before the start.
 It will show the last data of finished races and keep loading data of live races
+
+
+
+Update Ostrava CX 2026 
+
+app-1.3.js has some new feautures,like a ticker with update messages.
+cx-export.js let's you download the data
