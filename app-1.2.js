@@ -401,8 +401,9 @@ function checkStartlist(r) {
         success: function (data) {
             // rider data is available
             // console.log(data);
-            // an empty list means the startlist isn't published yet: keep checking
-            if (data && data.length) {
+            // the startlist is an object keyed by bib number ({"4002": {...}, ...});
+            // an empty one means it isn't published yet: keep checking
+            if (data && Object.keys(data).length > 0) {
                 log('Startlist loaded for ' + this.race);
                 races[this.race].riders = data;
                 buildTable(this.race);
